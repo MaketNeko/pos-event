@@ -1,4 +1,5 @@
 import type { Category, Owner, Product, ProductSet, Sale, SaleItem } from '../types'
+import { downloadBlob } from './download'
 import { isoOf, timeOf } from './format'
 import { makeOwnerResolver } from './owner'
 
@@ -21,13 +22,7 @@ function serialize(header: string[], rows: Cell[][]): string {
 export function downloadCSV(filename: string, header: string[], rows: Cell[][]) {
   // BOM ให้ Excel อ่านภาษาไทยถูก
   const blob = new Blob(['﻿' + serialize(header, rows)], { type: 'text/csv;charset=utf-8;' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  a.click()
-  // iOS Safari / PWA เริ่มดาวน์โหลดแบบ async — revoke ทันทีจะได้ไฟล์ว่าง
-  setTimeout(() => URL.revokeObjectURL(url), 10_000)
+  downloadBlob(filename, blob)
 }
 
 /** แบ่ง amount ตามน้ำหนัก (เฉพาะ index ใน idx) เศษปัดเศษยัดใส่ตัวที่น้ำหนักมากสุด ให้ผลรวมเป๊ะ */

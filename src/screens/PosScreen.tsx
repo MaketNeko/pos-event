@@ -42,7 +42,7 @@ export function PosScreen() {
   const boothRole = useApp((s) => s.boothRole)
   const boothCode = useApp((s) => s.boothCode)
 
-  const { categories, products, sets, isHelper, eventName: remoteEventName, eventId: remoteEventId } = useCatalogData()
+  const { categories, products, sets, owners, isHelper, eventName: remoteEventName, eventId: remoteEventId } = useCatalogData()
   const events = useLiveQuery(() => db.events.orderBy('createdAt').toArray(), [])
   const shopName = useLiveQuery(() => getSetting('shopName'), [])
   const shopImage = useLiveQuery(() => getSetting('shopImage'), [])
@@ -144,8 +144,18 @@ export function PosScreen() {
   }
 
   async function recordSale() {
+    // snapshot เจ้าของ ณ เวลาขาย — เปลี่ยนเจ้าของทีหลังแล้วยอดเก่าต้องไม่ย้ายตาม
+    const ownerMap = Object.fromEntries(owners.map((o) => [o.id, o.name]))
     const items: SaleItem[] = [
-      ...lines.map((l) => ({ kind: 'product' as const, refId: l.p.id, name: l.p.name, price: l.p.price, qty: l.qty })),
+      ...lines.map((l) => ({
+        kind: 'product' as const,
+        refId: l.p.id,
+        name: l.p.name,
+        price: l.p.price,
+        qty: l.qty,
+        ownerId: l.p.ownerId,
+        ownerName: l.p.ownerId ? ownerMap[l.p.ownerId] : undefined,
+      })),
       ...setLines.map((l) => ({ kind: 'set' as const, refId: l.s.id, name: l.s.name, price: l.s.price, qty: l.qty })),
     ]
 

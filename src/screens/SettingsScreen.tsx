@@ -4,6 +4,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db, getSetting, setSetting } from '../db'
 import { useApp } from '../store'
 import { fileToDataURL } from '../lib/image'
+import { downloadBlob } from '../lib/download'
 import { collectData, applyData, createSnapshot, isBackupData } from '../lib/backup'
 import { ScreenHeader } from '../components/ScreenHeader'
 import { CropModal } from '../components/CropModal'
@@ -40,11 +41,7 @@ export function SettingsScreen() {
   async function backup() {
     const data = { _v: 1, ...(await collectData()) }
     const blob = new Blob([JSON.stringify(data)], { type: 'application/json' })
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
-    a.download = `pos-backup-${new Date().toISOString().slice(0, 10)}.json`
-    a.click()
-    URL.revokeObjectURL(a.href)
+    downloadBlob(`pos-backup-${new Date().toISOString().slice(0, 10)}.json`, blob)
     showToast('สำรองข้อมูลแล้ว')
   }
 
