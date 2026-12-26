@@ -1,4 +1,4 @@
-﻿import { useMemo, useState } from 'react'
+﻿import { useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { QRCodeSVG } from 'qrcode.react'
 import { db, uid, getSetting } from '../db'
@@ -125,9 +125,20 @@ export function CheckoutScreen() {
   const empty = lines.length === 0 && setLines.length === 0
   const payload = method === 'promptpay' && promptpay && total > 0 ? promptPayPayload(promptpay, total) : ''
 
+  // state/overlay ขึ้นไม่ทันการกดรัว — ref กันตั้งแต่กดครั้งแรก ไม่ให้ได้บิลซ้ำ
+  const paying = useRef(false)
   async function markPaid() {
-    if (empty) return
+    if (empty || paying.current) return
+    paying.current = true
+    try {
+      await recordSale()
+    } catch (err) {
+      paying.current = false
+      throw err
+    }
+  }
 
+  async function recordSale() {
     // สร้าง ownerMap เพื่อ snapshot ชื่อเจ้าของ ณ เวลาขาย
     const ownerMap = Object.fromEntries(owners.map((o) => [o.id, o.name]))
     const items: SaleItem[] = [
@@ -206,6 +217,7 @@ export function CheckoutScreen() {
 
     setDone(true)
     setTimeout(() => {
+      paying.current = false
       clearCart()
       setDone(false)
       go('pos')

@@ -18,36 +18,67 @@ export interface MixResult {
 }
 
 /**
- * Mix & match: for each mix set, every N eligible units in the cart are
- * charged the bundle price; leftover (< N) units stay at normal price.
- * The most expensive units are bundled first (best deal for the customer).
+ * Mix & match: every N eligible units are charged the bundle price; units left
+ * over stay at normal price. The most expensive units are bundled first (best
+ * deal for the customer). A unit counts toward ONE promo only, so when promos
+ * share products we pick the split that saves the customer more.
  */
 export function computeMix(
   mixSets: ProductSet[],
   cart: Record<string, number>,
   products: Product[],
 ): MixResult {
-  let discount = 0
-  const perSet: MixResult['perSet'] = []
-  for (const set of mixSets) {
-    if (set.type !== 'mix' || !set.n || set.n <= 0 || !set.productIds?.length) continue
-    const units: number[] = []
-    for (const pid of set.productIds) {
-      const qty = cart[pid] ?? 0
-      const p = products.find((x) => x.id === pid)
-      if (!p || qty <= 0) continue
-      for (let i = 0; i < qty; i++) units.push(p.price)
+  const priceOf = new Map(products.map((p) => [p.id, p.price]))
+  const mixes = mixSets
+    .filter((s) => s.type === 'mix' && !!s.n && s.n > 0)
+    .map((set) => ({
+      set,
+      n: set.n as number,
+      ids: [...new Set(set.productIds ?? [])]
+        .filter((id) => priceOf.has(id) && (cart[id] ?? 0) > 0)
+        .sort((a, b) => priceOf.get(b)! - priceOf.get(a)!),
+    }))
+
+  // Best next bundle of one promo from the units still free (null = no gain).
+  const nextBundle = (m: (typeof mixes)[number], left: Record<string, number>) => {
+    const take: Record<string, number> = {}
+    let need = m.n
+    let sum = 0
+    for (const id of m.ids) {
+      const k = Math.min(need, left[id] ?? 0)
+      if (k <= 0) continue
+      take[id] = k
+      sum += k * priceOf.get(id)!
+      need -= k
     }
-    const bundles = Math.floor(units.length / set.n)
-    if (bundles <= 0) continue
-    units.sort((a, b) => b - a)
-    const covered = bundles * set.n
-    const normalSum = units.slice(0, covered).reduce((a, b) => a + b, 0)
-    const saved = Math.max(0, normalSum - bundles * set.price)
-    if (saved > 0) {
-      discount += saved
-      perSet.push({ set, bundles, saved })
-    }
+    return need === 0 && sum > m.set.price ? { m, take, saved: sum - m.set.price } : null
   }
-  return { discount: Math.round(discount), perSet }
+
+  // Fill `first` as far as it goes, then keep taking whichever bundle saves most.
+  const run = (first: (typeof mixes)[number] | null): MixResult => {
+    const left = { ...cart }
+    const acc = new Map<string, MixResult['perSet'][number]>()
+    for (;;) {
+      let best = first && nextBundle(first, left)
+      if (!best) {
+        first = null
+        for (const m of mixes) {
+          const b = nextBundle(m, left)
+          if (b && (!best || b.saved > best.saved)) best = b
+        }
+      }
+      if (!best) break
+      for (const id in best.take) left[id] -= best.take[id]
+      const row = acc.get(best.m.set.id) ?? { set: best.m.set, bundles: 0, saved: 0 }
+      row.bundles++
+      row.saved += best.saved
+      acc.set(best.m.set.id, row)
+    }
+    const perSet = [...acc.values()]
+    return { discount: Math.round(perSet.reduce((a, r) => a + r.saved, 0)), perSet }
+  }
+
+  // ponytail: greedy per starting promo — never worse than any single promo, but
+  // with 3+ overlapping promos it may miss the very best split. Search all splits if that matters.
+  return [null, ...mixes].map(run).reduce((a, b) => (b.discount > a.discount ? b : a))
 }

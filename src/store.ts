@@ -49,6 +49,13 @@ function clearBoothSession(): void {
   void setSetting(BOOTH_SESSION_KEY, '')
 }
 
+/** Retry timer for restoreBooth while the cloud is unreachable. */
+let _restoreTimer: ReturnType<typeof setTimeout> | null = null
+const RESTORE_RETRY_MS = 5_000
+function stopRestoreRetry(): void {
+  if (_restoreTimer) { clearTimeout(_restoreTimer); _restoreTimer = null }
+}
+
 /**
  * Upsert a Sale into an array by id (used for sessionSales).
  * Replaces an existing entry with the same id, or appends if new.
@@ -419,9 +426,13 @@ export const useApp = create<AppState>((set) => ({
   /**
    * Rejoin the active booth session after a page reload (state is otherwise
    * in-memory only). Reads the saved { role, code }, re-establishes the room
-   * and subscriptions. If the room is gone/closed, clears the saved session.
+   * and subscriptions. If the room is gone/closed (or we were kicked), clears the
+   * saved session. If the cloud is merely unreachable, stays in the room as
+   * 'connecting' and retries: the room code lives only in this session, so
+   * dropping it would lock the master out and strand the helpers' bills.
    */
   restoreBooth: async () => {
+    stopRestoreRetry()
     const raw = await getSetting(BOOTH_SESSION_KEY, '')
     if (!raw) return
     let saved: { role?: BoothRole; code?: string; name?: string }
@@ -438,6 +449,7 @@ export const useApp = create<AppState>((set) => ({
       // joinRoom validates the room exists + is not closed, and (re)sets the
       // transport's current room code. Works for master resuming its own room.
       await transport.joinRoom(code)
+      if (useApp.getState().boothCode !== code) return // ended while we were connecting
 
       // Re-register membership FIRST (hardened rules gate catalog/sales reads on it)
       await transport.registerMember(name, role)
@@ -463,15 +475,31 @@ export const useApp = create<AppState>((set) => ({
         set((s) => ({ sessionSales: upsertById(s.sessionSales, sale) }))
       }, role === 'master' ? warnInvalidSale : undefined)
 
-      // Real-time catalog auto-push resumes for the master on restore.
-      if (role === 'master') startCatalogAutoPush()
+      // Real-time catalog auto-push resumes for the master on restore. Push once
+      // now too: auto-push skips the current state, which may include offline sales.
+      if (role === 'master') {
+        startCatalogAutoPush()
+        void gatherCatalogSnapshot().then((s) => transport.pushCatalog(s)).catch((err) =>
+          console.warn('[store] pushCatalog after restore failed (best-effort):', err),
+        )
+      }
 
       set({ boothStatus: 'live' })
     } catch (err) {
-      console.warn('[store] restoreBooth: room unavailable, clearing session', err)
       if (_catalogUnsub) { _catalogUnsub(); _catalogUnsub = null }
       if (_membersUnsub) { _membersUnsub(); _membersUnsub = null }
       if (_selfUnsub) { _selfUnsub(); _selfUnsub = null }
+      if (_salesUnsub) { _salesUnsub(); _salesUnsub = null }
+      // joinRoom's "not found / closed" errors carry no code; Firebase errors do.
+      const errCode = (err as { code?: string })?.code
+      if (errCode && errCode !== 'permission-denied') {
+        console.warn('[store] restoreBooth: cloud unreachable, will retry', err)
+        if (useApp.getState().boothCode === code) {
+          _restoreTimer = setTimeout(() => void useApp.getState().restoreBooth(), RESTORE_RETRY_MS)
+        }
+        return
+      }
+      console.warn('[store] restoreBooth: room unavailable, clearing session', err)
       clearBoothSession()
       set({ boothRole: 'off', boothStatus: 'offline', boothCode: '', remoteCatalog: null, sessionSales: [] })
     }
@@ -485,6 +513,7 @@ export const useApp = create<AppState>((set) => ({
     if (_catalogUnsub) { _catalogUnsub(); _catalogUnsub = null }
     if (_salesUnsub) { _salesUnsub(); _salesUnsub = null }
     stopCatalogAutoPush()
+    stopRestoreRetry()
     clearBoothSession()
     // Remove our own member record (best-effort).
     await transport.leaveMember()

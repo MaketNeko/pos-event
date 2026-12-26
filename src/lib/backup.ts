@@ -27,6 +27,16 @@ export async function collectData(): Promise<SnapshotData> {
   return { categories, products, events, sales, settings, sets, owners, lots }
 }
 
+/** ใช่ไฟล์สำรองของแอปไหม — 5 ตารางนี้มีมาตั้งแต่ไฟล์สำรองรุ่นแรก ตารางอื่นเพิ่มทีหลังจึงไม่บังคับ */
+export function isBackupData(v: unknown): v is Partial<SnapshotData> {
+  if (typeof v !== 'object' || v === null) return false
+  const d = v as Record<string, unknown>
+  return (
+    ['categories', 'products', 'events', 'sales', 'settings'].every((k) => Array.isArray(d[k])) &&
+    ['sets', 'owners', 'lots'].every((k) => d[k] === undefined || Array.isArray(d[k]))
+  )
+}
+
 /**
  * เขียนข้อมูลกลับเข้า db แบบเขียนทับทั้งหมด (ล้างของเดิมแล้วเขียนใหม่)
  * ไม่แตะตาราง backups — จุดสำรองในเครื่องจึงอยู่รอดข้ามการกู้คืน

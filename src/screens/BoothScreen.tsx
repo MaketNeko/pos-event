@@ -142,6 +142,7 @@ function BoothOffView() {
 
 // ── Master live view ──────────────────────────────────────────────────────────
 function MasterLiveView() {
+  const live = useApp((s) => s.boothStatus === 'live')
   const boothCode = useApp((s) => s.boothCode)
   const boothMembers = useApp((s) => s.boothMembers)
   const sessionSales = useApp((s) => s.sessionSales)
@@ -152,6 +153,17 @@ function MasterLiveView() {
   const [republishing, setRepublishing] = useState(false)
 
   async function handleEndBooth() {
+    if (!navigator.onLine) {
+      showToast('ต่อเน็ตก่อนจบบูธ — ต้องรับบิลผู้ช่วยและลบข้อมูลบนคลาวด์')
+      return
+    }
+    if (!live) {
+      if (window.confirm(
+        'ยังเชื่อมต่อห้องไม่ได้ ถ้าจบตอนนี้จะไม่ได้รับบิลผู้ช่วยที่ค้างอยู่ และข้อมูลห้องจะค้างบนคลาวด์ จบเลยหรือไม่?'
+      )) await endBooth()
+      return
+    }
+
     // Step 1: flush outbox and check for pending bills
     await flushOutbox()
     const pending = await pendingCount(boothCode)
@@ -189,8 +201,10 @@ function MasterLiveView() {
     <div className="flex flex-col gap-4 px-5 pt-5">
       {/* Live badge + session sales */}
       <div className="flex items-center gap-2">
-        <span className="h-2 w-2 animate-pulse rounded-full bg-green-400" />
-        <span className="text-[12px] font-semibold text-green-400">บูธออนไลน์กำลังทำงาน</span>
+        <span className={`h-2 w-2 animate-pulse rounded-full ${live ? 'bg-green-400' : 'bg-yellow-400'}`} />
+        <span className={`text-[12px] font-semibold ${live ? 'text-green-400' : 'text-yellow-400'}`}>
+          {live ? 'บูธออนไลน์กำลังทำงาน' : 'กำลังเชื่อมต่อ… ขายต่อได้ บิลจะส่งเมื่อเน็ตกลับมา'}
+        </span>
         <span className="ml-auto text-[12px] text-pewter">
           ขายแล้ว {sessionSales.length} บิลรอบนี้
         </span>

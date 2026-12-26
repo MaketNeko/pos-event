@@ -4,7 +4,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db, getSetting, setSetting } from '../db'
 import { useApp } from '../store'
 import { fileToDataURL } from '../lib/image'
-import { collectData, applyData, createSnapshot } from '../lib/backup'
+import { collectData, applyData, createSnapshot, isBackupData } from '../lib/backup'
 import { ScreenHeader } from '../components/ScreenHeader'
 import { CropModal } from '../components/CropModal'
 import {
@@ -51,7 +51,8 @@ export function SettingsScreen() {
   // กู้คืน = เขียนทับข้อมูลปัจจุบันทั้งหมด (ยกเว้นจุดสำรองในเครื่อง ซึ่งไม่ถูกแตะ)
   async function importFile(file: File) {
     try {
-      const data = JSON.parse(await file.text())
+      const data: unknown = JSON.parse(await file.text())
+      if (!isBackupData(data)) return showToast('ไม่ใช่ไฟล์สำรองของ NekoPOS — ข้อมูลเดิมยังอยู่ครบ')
       if (!window.confirm('กู้คืนจะเขียนทับข้อมูลปัจจุบันทั้งหมด (รวมประวัติการขาย) ยืนยันหรือไม่?')) return
       await createSnapshot('before-restore') // เก็บจุดย้อนกลับกันพลาดก่อนเขียน
       await applyData(data)

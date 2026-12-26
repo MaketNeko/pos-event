@@ -130,9 +130,20 @@ export function PosScreen() {
     else sectionRefs.current[id]?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 
+  // state/overlay ขึ้นไม่ทันการกดรัว — ref กันตั้งแต่กดครั้งแรก ไม่ให้ได้บิลซ้ำ
+  const paying = useRef(false)
   async function markPaid() {
-    if (empty) return
+    if (empty || paying.current) return
+    paying.current = true
+    try {
+      await recordSale()
+    } catch (err) {
+      paying.current = false
+      throw err
+    }
+  }
 
+  async function recordSale() {
     const items: SaleItem[] = [
       ...lines.map((l) => ({ kind: 'product' as const, refId: l.p.id, name: l.p.name, price: l.p.price, qty: l.qty })),
       ...setLines.map((l) => ({ kind: 'set' as const, refId: l.s.id, name: l.s.name, price: l.s.price, qty: l.qty })),
@@ -196,6 +207,7 @@ export function PosScreen() {
     setShowQR(false)
     setWideDone(true)
     setTimeout(() => {
+      paying.current = false
       clearCart()
       setDiscRaw('')
       setWideDone(false)
