@@ -101,12 +101,17 @@ async function applyStockForSale(sale: Sale): Promise<void> {
  *  - Re-delivery after reload → already present → skipped.
  */
 async function handleMasterSale(sale: Sale): Promise<void> {
-  const existing = await db.sales.get(sale.id)
-  if (!existing) {
+  // One transaction, so a repeat delivery can't slip in between check and write.
+  await db.transaction('rw', db.products, db.sets, db.lots, db.sales, async () => {
+    if (await db.sales.get(sale.id)) return
     await applyStockForSale(sale)
     await db.sales.put(sale)
-  }
+  })
   useApp.setState((s) => ({ sessionSales: upsertById(s.sessionSales, sale) }))
+}
+
+function warnInvalidSale(id: string): void {
+  useApp.getState().showToast('ไม่รับบิล ' + id + ' เพราะข้อมูลผิดปกติ — เช็คกับผู้ช่วย')
 }
 
 // ── Real-time catalog auto-push (master only) ─────────────────────────────────
@@ -343,7 +348,7 @@ export const useApp = create<AppState>((set) => ({
       // Subscribe to the room's sales log. Master deducts stock for any NEW
       // sale (own sales are already deducted locally + present in db.sales).
       _salesUnsub?.()
-      _salesUnsub = transport.subscribeSales((sale) => { void handleMasterSale(sale) })
+      _salesUnsub = transport.subscribeSales((sale) => { void handleMasterSale(sale) }, warnInvalidSale)
 
       // Real-time: re-push catalog to helpers whenever stock/products change.
       startCatalogAutoPush()
@@ -456,7 +461,7 @@ export const useApp = create<AppState>((set) => ({
       _salesUnsub = transport.subscribeSales((sale) => {
         if (role === 'master') { void handleMasterSale(sale); return }
         set((s) => ({ sessionSales: upsertById(s.sessionSales, sale) }))
-      })
+      }, role === 'master' ? warnInvalidSale : undefined)
 
       // Real-time catalog auto-push resumes for the master on restore.
       if (role === 'master') startCatalogAutoPush()
@@ -486,7 +491,11 @@ export const useApp = create<AppState>((set) => ({
     // Only the MASTER closes the room. A helper leaving (or being kicked)
     // must NOT close the room for everyone else.
     if (role === 'master') {
-      await transport.endRoom()
+      try {
+        await transport.endRoom()
+      } catch (err) {
+        useApp.getState().showToast((err as Error).message + ' — ลบต่อได้ใน Firebase Console')
+      }
       // Clean up this room's outbox rows — the master's db.sales already holds
       // all pushed sales, so locally-queued entries for this code are no longer needed.
       if (code) {
@@ -502,8 +511,14 @@ export const useApp = create<AppState>((set) => ({
   },
 
   kickMember: async (id: string) => {
-    // TODO(phase 2+): master-only; the Firebase transport will enforce this server-side
-    await transport.kickMember(id)
+    // Master-only — enforced by firestore.rules.
+    try {
+      await transport.kickMember(id)
+    } catch (err) {
+      console.error('[store] kickMember failed:', err)
+      useApp.getState().showToast('นำผู้ช่วยออกไม่สำเร็จ — ลองใหม่อีกครั้ง')
+      return
+    }
     set((s) => ({ boothMembers: s.boothMembers.filter((m) => m.id !== id) }))
   },
 

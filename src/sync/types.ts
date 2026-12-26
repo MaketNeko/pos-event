@@ -89,9 +89,10 @@ export interface RoomTransport {
   /**
    * Subscribe to new sales pushed by any member.
    * Fires the callback for each incoming sale so other devices can merge it locally.
+   * Sales that fail validation go to onInvalid (doc id) instead.
    * Returns an unsubscribe function.
    */
-  subscribeSales(onSale: (sale: Sale) => void): () => void
+  subscribeSales(onSale: (sale: Sale) => void, onInvalid?: (id: string) => void): () => void
 
   /**
    * List all currently connected members in the room (one-shot getDocs).

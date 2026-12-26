@@ -1,13 +1,12 @@
 rules_version = '2';
 
-// NekoPOS — online booth mode (Phase 4b hardened rules)
+// NekoPOS — online booth mode
 //
-// Access is scoped per room. A device must be signed in (anonymous auth) to
-// read a room doc (needed to validate a code before joining). Reading the
-// catalog/sales and listing members requires being in that room's member
-// list. Only the master (the uid that created the room) may write the
-// catalog or close the room. A user manages only their own member doc; the
-// master may delete (kick) any member.
+// Access is scoped per room. The room code is the invitation: whoever has it
+// can fetch the room doc (never list rooms) and add themselves as a helper,
+// unless the master kicked them (room.banned) or the room is closed.
+// Only the master (the uid that created the room) writes the catalog, kicks,
+// or closes the room. Sales are append-only and stamped with the sender's uid.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -15,49 +14,81 @@ service cloud.firestore {
       function isSignedIn() {
         return request.auth != null;
       }
+      function roomPath() {
+        return /databases/$(database)/documents/rooms/$(code);
+      }
       function isMaster() {
         return isSignedIn()
-          && exists(/databases/$(database)/documents/rooms/$(code))
-          && get(/databases/$(database)/documents/rooms/$(code)).data.masterUid == request.auth.uid;
+          && exists(roomPath())
+          && get(roomPath()).data.masterUid == request.auth.uid;
       }
       function isMember() {
         return isSignedIn()
           && exists(/databases/$(database)/documents/rooms/$(code)/members/$(request.auth.uid));
       }
+      // The master keeps read access without a member doc: ending the booth
+      // removes members first and still has to list the rest to wipe it.
+      function canRead() {
+        return isMember() || isMaster();
+      }
 
-      // Room doc: any signed-in user may read (to validate/join by code).
-      // Create only by the master-to-be (must stamp their own uid); only the
-      // master may update (event/closed) or delete the room.
-      allow read: if isSignedIn();
-      allow create: if isSignedIn() && request.resource.data.masterUid == request.auth.uid;
-      allow update, delete: if isMaster();
+      // `get`, not `read`: a device must know the code; rooms can't be listed.
+      allow get: if isSignedIn();
+      allow create: if isSignedIn()
+        && code.matches('^[A-Z0-9]{6}$')
+        && request.resource.data.masterUid == request.auth.uid;
+      allow update: if isMaster()
+        && request.resource.data.masterUid == resource.data.masterUid;
+      allow delete: if isMaster();
 
-      // Members: members can list the room; a user may create/update only their
-      // own member doc; delete allowed for self (leave) or the master (kick).
+      // Members manage only their own doc and can't claim the master role.
       // Reading one's OWN doc is always allowed so a kicked device still gets a
       // "removed" snapshot instead of a permission error.
       match /members/{uid} {
-        allow read: if isMember() || request.auth.uid == uid;
-        allow create, update: if isSignedIn() && request.auth.uid == uid;
-        allow delete: if request.auth.uid == uid || isMaster();
+        function validMember() {
+          let d = request.resource.data;
+          return d.uid == uid
+            && d.name is string && d.name.size() <= 100
+            && d.joinedAt is number
+            && d.lastSeen is number
+            && (d.role == 'helper' || (d.role == 'master' && isMaster()));
+        }
+        function roomAccepts() {
+          let room = get(roomPath()).data;
+          return room.closed == false && !(uid in room.get('banned', []));
+        }
+        allow read: if canRead() || (isSignedIn() && request.auth.uid == uid);
+        allow create, update: if isSignedIn() && request.auth.uid == uid
+          && validMember() && roomAccepts();
+        allow delete: if (isSignedIn() && request.auth.uid == uid) || isMaster();
       }
 
       // Catalog (meta docs + product docs): members read, master writes.
       match /meta/{docId} {
-        allow read: if isMember();
+        allow read: if canRead();
         allow write: if isMaster();
       }
       match /products/{productId} {
-        allow read: if isMember();
+        allow read: if canRead();
         allow write: if isMaster();
       }
 
-      // Sales log: members may read and append. create/update both allowed so
-      // the offline outbox can retry the same sale id idempotently. Only the
-      // master may delete (needed to wipe the room when the booth ends).
+      // Sales log: append-only. An update is accepted only when it changes
+      // nothing, so the offline outbox can resend a bill it already delivered.
+      // Item contents can't be looped over here; the app checks them on receipt.
       match /sales/{saleId} {
-        allow read: if isMember();
-        allow create, update: if isMember();
+        function validSale() {
+          let d = request.resource.data;
+          return d.id == saleId
+            && d.by == request.auth.uid
+            && d.items is list && d.items.size() > 0 && d.items.size() <= 500
+            && d.total is number && d.total >= 0
+            && d.createdAt is number
+            && d.method in ['cash', 'promptpay'];
+        }
+        allow read: if canRead();
+        allow create: if isMember() && validSale();
+        allow update: if isMember() && validSale() && request.resource.data == resource.data;
         allow delete: if isMaster();
       }
     }

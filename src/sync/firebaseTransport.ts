@@ -18,6 +18,7 @@ import {
   getDoc,
   getDocs,
   deleteDoc,
+  arrayUnion,
   collection,
   onSnapshot,
   writeBatch,
@@ -25,6 +26,7 @@ import {
 } from 'firebase/firestore'
 import { firestore, ensureAuth } from './firebase'
 import { dataURLToThumbnail } from '../lib/image'
+import { isValidSale } from '../lib/validSale'
 import type { RoomTransport, BoothMember, CatalogSnapshot } from './types'
 import type { Product, Sale } from '../types'
 
@@ -44,11 +46,9 @@ let _heartbeatTimer: ReturnType<typeof setInterval> | null = null
 /** Generate a random 6-character uppercase room code (A-Z, 0-9). */
 function generateCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789' // drop ambiguous O/0, I/1
-  let code = ''
-  for (let i = 0; i < 6; i++) {
-    code += chars[Math.floor(Math.random() * chars.length)]
-  }
-  return code
+  // The code is the only thing guarding a room, so it must not be predictable.
+  // 32 chars divides 256 evenly, so % introduces no bias.
+  return Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => chars[b % chars.length]).join('')
 }
 
 /**
@@ -128,10 +128,17 @@ export const firebaseTransport: RoomTransport = {
     // The master's db.sales already holds the union of all pushed sales,
     // so deleting the cloud sales sub-collection is safe.
     // Each sub-collection is wiped in its OWN try/catch (chunks of ≤ 400) so one
-    // failing collection doesn't block the others, and the room doc is deleted
-    // last in its own try so it disappears even if a sub-collection wipe failed.
+    // failing collection doesn't block the others. The room doc goes last, and
+    // only if everything else is gone: its masterUid is what protects leftovers
+    // (without it anyone could re-create the room under this code and read them).
     const BATCH_LIMIT = 400
     const subCollections = ['members', 'products', 'meta', 'sales'] as const
+    let wipeFailed = false
+    try {
+      await setDoc(doc(firestore, 'rooms', code), { closed: true }, { merge: true })
+    } catch (err) {
+      console.warn('[firebaseTransport] endRoom: close failed:', err)
+    }
     for (const sub of subCollections) {
       try {
         const snap = await getDocs(collection(firestore, 'rooms', code, sub))
@@ -148,15 +155,18 @@ export const firebaseTransport: RoomTransport = {
         }
         if (opCount > 0) await batch.commit()
       } catch (err) {
-        console.warn(`[firebaseTransport] endRoom: wipe ${sub} failed (best-effort):`, err)
+        wipeFailed = true
+        console.warn(`[firebaseTransport] endRoom: wipe ${sub} failed:`, err)
       }
     }
 
+    if (wipeFailed) throw new Error(`ลบข้อมูลห้อง ${code} บนคลาวด์ไม่ครบ`)
     try {
       await deleteDoc(doc(firestore, 'rooms', code))
       console.debug('[firebaseTransport] endRoom → deleted room:', code)
     } catch (err) {
-      console.warn('[firebaseTransport] endRoom: delete room doc failed (best-effort):', err)
+      console.warn('[firebaseTransport] endRoom: delete room doc failed:', err)
+      throw new Error(`ลบห้อง ${code} บนคลาวด์ไม่สำเร็จ`)
     }
   },
 
@@ -329,13 +339,15 @@ export const firebaseTransport: RoomTransport = {
     const code = currentRoomCode
     // ต้นทุน (item.cost) เป็นข้อมูลเฉพาะเครื่องหลัก — ตัดออกก่อนขึ้น Firestore
     // เพื่อไม่ให้ผู้ช่วยเห็นต้นทุนร้าน
-    const wire: Sale = { ...sale, items: sale.items.map(({ cost: _cost, ...rest }) => rest) }
+    // `by` ให้ security rules ยืนยันว่าใครส่งบิลนี้
+    const { uid: by } = await ensureAuth()
+    const wire = { ...sale, by, items: sale.items.map(({ cost: _cost, ...rest }) => rest) }
     // Idempotent by sale.id — safe to retry (outbox deduplication relies on this).
     await setDoc(doc(firestore, 'rooms', code, 'sales', sale.id), wire)
     console.debug('[firebaseTransport] pushSale → room:', code, '| saleId:', sale.id)
   },
 
-  subscribeSales(onSale: (sale: Sale) => void): () => void {
+  subscribeSales(onSale: (sale: Sale) => void, onInvalid?: (id: string) => void): () => void {
     if (!currentRoomCode) {
       console.warn('[firebaseTransport] subscribeSales called with no active room')
       return () => {}
@@ -348,7 +360,12 @@ export const firebaseTransport: RoomTransport = {
       (snap) => {
         snap.docChanges().forEach((ch) => {
           if (ch.type === 'added' || ch.type === 'modified') {
-            onSale(ch.doc.data() as Sale)
+            const { by: _by, ...sale } = ch.doc.data()
+            if (isValidSale(sale) && sale.id === ch.doc.id) onSale(sale)
+            else {
+              console.warn('[firebaseTransport] rejected malformed sale:', ch.doc.id)
+              onInvalid?.(ch.doc.id)
+            }
           }
         })
       },
@@ -519,7 +536,11 @@ export const firebaseTransport: RoomTransport = {
 
   async kickMember(memberId: string): Promise<void> {
     if (!currentRoomCode) return
-    await deleteDoc(doc(firestore, 'rooms', currentRoomCode, 'members', memberId))
+    // Ban + remove together, otherwise the kicked device can rejoin with the same code.
+    const batch = writeBatch(firestore)
+    batch.set(doc(firestore, 'rooms', currentRoomCode), { banned: arrayUnion(memberId) }, { merge: true })
+    batch.delete(doc(firestore, 'rooms', currentRoomCode, 'members', memberId))
+    await batch.commit()
     console.debug('[firebaseTransport] kickMember → uid:', memberId)
   },
 }
